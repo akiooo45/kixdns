@@ -23,9 +23,11 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             arch: x86_64
             os_name: linux
+            use_cross: false # x86_64 原生编译
           - target: aarch64-unknown-linux-gnu
             arch: arm64
             os_name: linux
+            use_cross: true # arm64 使用 cross 确保链接正确
 
     steps:
       - name: Checkout code
@@ -36,27 +38,23 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install cross-compilation dependencies
-        if: matrix.arch == 'arm64'
+      - name: Install Cross (if needed)
+        if: matrix.use_cross
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Cache Cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-registry-
+          if ! command -v cross >/dev/null 2>&1; then
+            cargo install cross --git https://github.com/cross-rs/cross
+          fi
 
       - name: Build
         run: |
-          cargo build --release --target ${{ matrix.target }}
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+          # 注意：cross 容器内部已经处理了兼容性，此处只需确保路径正确
+          # 如果是 cross 编译，strip 操作建议在容器内或使用对应的 aarch64-linux-gnu-strip
+          # 这里简单处理：如果 strip 失败（架构不符）则跳过，cross 编译产物通常已足够优化
           strip target/${{ matrix.target }}/release/kixdns || true
 
       - name: Get Version
@@ -69,23 +67,15 @@ jobs:
       - name: Package Artifacts
         shell: bash
         run: |
-          # 定义包名，包含 OS 防止冲突：kixdns-linux-x86_64-0.1.0
+          # 建议：在包名中保留 os_name 避免 Linux 和 FreeBSD 的同架构包冲突
           PKG_NAME="kixdns-${{ matrix.os_name }}-${{ matrix.arch }}-${{ env.VERSION }}"
           STAGING="staging"
-
-          # 创建结构
           mkdir -p $STAGING/config $STAGING/tools
-
-          # 复制文件
           cp target/${{ matrix.target }}/release/kixdns $STAGING/
           cp README.md $STAGING/
           cp config/pipeline.json $STAGING/config/
           cp tools/config_editor.html $STAGING/tools/
-
-          # 打包
-          cd $STAGING
-          zip -r ../$PKG_NAME.zip .
-          cd ..
+          cd $STAGING && zip -r ../$PKG_NAME.zip . && cd ..
           echo "PKG_PATH=$PKG_NAME.zip" >> $GITHUB_ENV
 
       - name: Upload artifacts
